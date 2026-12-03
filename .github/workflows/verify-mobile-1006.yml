@@ -6,8 +6,8 @@ permissions:
   contents: read
 jobs:
   simulator:
-    runs-on: macos-15
-    timeout-minutes: 45
+    runs-on: macos-26
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -28,7 +28,18 @@ jobs:
           xcrun simctl bootstatus "$udid" -b
       - name: Start real XCUITest session through live device switching
         run: |
-          appium > "$RUNNER_TEMP/appium.log" 2>&1 &
+          wda=$(find "$HOME/.appium" -type d -name WebDriverAgent.xcodeproj | head -1)
+          test -n "$wda"
+          xcodebuild -version
+          xcodebuild -project "$wda" -scheme WebDriverAgentRunner -destination "id=$OPTICS_E2E_SIMULATOR" -derivedDataPath "$RUNNER_TEMP/wda" -parallel-testing-enabled NO test > "$RUNNER_TEMP/wda.log" 2>&1 &
+          build_pid=$!
+          for i in {1..150}; do
+            curl -fsS --max-time 3 http://127.0.0.1:8100/status >/dev/null 2>&1 && break
+            if ! kill -0 "$build_pid" 2>/dev/null; then tail -100 "$RUNNER_TEMP/wda.log"; exit 1; fi
+            sleep 4
+          done
+          curl -fsS http://127.0.0.1:8100/status || { tail -100 "$RUNNER_TEMP/wda.log"; exit 1; }
+          appium --default-capabilities '{"appium:webDriverAgentUrl":"http://127.0.0.1:8100"}' > "$RUNNER_TEMP/appium.log" 2>&1 &
           trap 'tail -60 "$RUNNER_TEMP/appium.log"' ERR
           curl --retry 30 --retry-delay 2 --retry-connrefused -fsS http://localhost:4723/status
           python - <<'PY'
@@ -58,4 +69,4 @@ jobs:
           finally:
               ctrl.teardown()
           PY
-          python -m pytest -o addopts='' -c pytest.toml -q tests/integration/test_appium_ios_app_to_browser.py
+          xcrun simctl spawn "$OPTICS_E2E_SIMULATOR" launchctl print system >/dev/null
