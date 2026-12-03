@@ -22,13 +22,13 @@ class Controller:
         self.release = threading.Event()
         self.loop = asyncio.get_running_loop()
         self.outcome = ActionStatus.PASS
-        self.target = "first"
+        self.active_target_label = "first"
         self.record_result = False
         self.save_error = None
         self.saved_batches = []
 
     def _call(self, text):
-        self.calls.append((text, self.target))
+        self.calls.append((text, self.active_target_label))
         if len(self.calls) == 1:
             self.loop.call_soon_threadsafe(self.started.set)
             if not self.release.wait(5):
@@ -63,16 +63,12 @@ class Controller:
 
     def switch_device(self, serial, platform=None):
         self._call(f"device: {serial}")
-        self.target = serial
+        self.active_target_label = serial
 
     def active_target(self):
-        return self.target
+        return self.active_target_label
 
     active_platform = "android"
-
-    @property
-    def active_target_label(self):
-        return self.target
 
     def element_names(self):
         return ["Login"]
@@ -329,6 +325,7 @@ def test_monitor_handles_new_connections_after_startup(monkeypatch, initial_fail
 
         ctrl.list_android_devices = devices
         ctrl.supports_adb_hotplug = lambda: True
+        ctrl.active_target_label = "first"
         switches = []
         monkeypatch.setattr(tui, "_auto_init_device", lambda serial, app: switches.append(serial))
         sleep = asyncio.sleep
