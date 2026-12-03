@@ -28,19 +28,13 @@ jobs:
           xcrun simctl bootstatus "$udid" -b
       - name: Start real XCUITest session through live device switching
         run: |
-          wda=$(find "$HOME/.appium" -type d -name WebDriverAgent.xcodeproj | head -1)
-          test -n "$wda"
-          xcodebuild -version
-          xcodebuild -project "$wda" -scheme WebDriverAgentRunner -destination "id=$OPTICS_E2E_SIMULATOR" -derivedDataPath "$RUNNER_TEMP/wda" -parallel-testing-enabled NO test > "$RUNNER_TEMP/wda.log" 2>&1 &
-          build_pid=$!
-          for i in {1..150}; do
-            curl -fsS --max-time 3 http://127.0.0.1:8100/status >/dev/null 2>&1 && break
-            if ! kill -0 "$build_pid" 2>/dev/null; then tail -100 "$RUNNER_TEMP/wda.log"; exit 1; fi
-            sleep 4
-          done
-          curl -fsS http://127.0.0.1:8100/status || { tail -100 "$RUNNER_TEMP/wda.log"; exit 1; }
-          appium --default-capabilities '{"appium:webDriverAgentUrl":"http://127.0.0.1:8100"}' > "$RUNNER_TEMP/appium.log" 2>&1 &
-          trap 'tail -60 "$RUNNER_TEMP/appium.log"' ERR
+          curl -fsSL --retry 3 https://github.com/appium/WebDriverAgent/releases/download/v16.15.3/WebDriverAgentRunner-Build-Sim-arm64.zip -o "$RUNNER_TEMP/wda.zip"
+          unzip -q "$RUNNER_TEMP/wda.zip" -d "$RUNNER_TEMP/prebuilt"
+          runner=$(find "$RUNNER_TEMP/prebuilt" -name 'WebDriverAgentRunner-Runner.app' | head -1)
+          test -n "$runner"
+          xcrun simctl install "$OPTICS_E2E_SIMULATOR" "$runner"
+          appium --default-capabilities '{"appium:usePreinstalledWDA":true,"appium:showXcodeLog":true,"appium:noReset":true}' > "$RUNNER_TEMP/appium.log" 2>&1 &
+          trap 'tail -220 "$RUNNER_TEMP/appium.log"' ERR
           curl --retry 30 --retry-delay 2 --retry-connrefused -fsS http://localhost:4723/status
           python - <<'PY'
           import os, tempfile
