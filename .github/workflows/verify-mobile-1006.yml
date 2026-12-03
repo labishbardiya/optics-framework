@@ -1,0 +1,61 @@
+name: Verify live switch on iOS Simulator
+on:
+  push:
+    branches: [verify/mobile-1006-dec3]
+permissions:
+  contents: read
+jobs:
+  simulator:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Boot iPhone and install Appium
+        run: |
+          udid=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key|contains("iOS")) | .value[] | select(.name|startswith("iPhone"))][0].udid')
+          test "$udid" != null
+          xcrun simctl boot "$udid"
+          echo "OPTICS_E2E_SIMULATOR=$udid" >> "$GITHUB_ENV"
+          npm install -g appium@3
+          appium driver install xcuitest
+          python -m pip install '.[appium]' pytest pytest-asyncio
+          xcrun simctl bootstatus "$udid" -b
+      - name: Start real XCUITest session through live device switching
+        run: |
+          appium > "$RUNNER_TEMP/appium.log" 2>&1 &
+          trap 'tail -60 "$RUNNER_TEMP/appium.log"' ERR
+          curl --retry 30 --retry-delay 2 --retry-connrefused -fsS http://localhost:4723/status
+          python - <<'PY'
+          import os, tempfile
+          from pathlib import Path
+          from optics_framework.helper.live import LiveController
+          folder = Path(tempfile.mkdtemp())
+          (folder / "config.yaml").write_text("""
+          driver_sources:
+            - appium:
+                enabled: true
+                url: http://127.0.0.1:4723
+                capabilities: {platformName: Android, automationName: UiAutomator2}
+          elements_sources:
+            - appium_find_element: {enabled: true}
+          live_device_profiles:
+            ios:
+              capabilities: {bundleId: com.apple.Preferences}
+          """)
+          ctrl = LiveController(str(folder))
+          try:
+              udid = os.environ["OPTICS_E2E_SIMULATOR"]
+              ctrl.switch_device(udid, "ios")
+              assert ctrl.active_target_label == udid
+              assert ctrl.keyword_map["get_driver_session_id"]()
+              print("Switched into real XCUITest session", flush=True)
+          finally:
+              ctrl.teardown()
+          PY
+          python -m pytest -o addopts='' -c pytest.toml -q tests/integration/test_appium_ios_app_to_browser.py
