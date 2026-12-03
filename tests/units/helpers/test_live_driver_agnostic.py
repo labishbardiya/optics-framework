@@ -4,6 +4,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+from types import SimpleNamespace
 
 import pytest
 
@@ -221,7 +222,7 @@ def test_device_switch_starts_target_with_its_profile_before_closing_the_old_ses
 
     server = AppiumServer()
     monkeypatch.setattr(appium_webdriver, "Remote", server.remote)
-    monkeypatch.setattr(subprocess, "run", _fake_run(adb_out=_ADB_OUT, ios_out=_IDEVICE_OUT))
+    monkeypatch.setattr(subprocess, "run", _fake_run(adb_out=_ADB_OUT.replace("ABCD1234", "127.0.0.1:5555"), ios_out=_IDEVICE_OUT))
     (tmp_path / "config.yaml").write_text(textwrap.dedent("""
         driver_sources:
           - appium:
@@ -246,7 +247,6 @@ def test_device_switch_starts_target_with_its_profile_before_closing_the_old_ses
     """), encoding="utf-8")
     connected = set()
     if camera_enabled:
-        from types import SimpleNamespace
         from optics_framework.engines.elementsources import camera_screenshot
 
         def open_webcam(*args):
@@ -307,7 +307,16 @@ def test_device_switch_starts_target_with_its_profile_before_closing_the_old_ses
             assert len(connected) == int(camera_enabled)
             return
 
-        ctrl.switch_device("00008030-001A2D3E1234567A")
+        tui = LiveTUI(ctrl)
+        pending = []
+        app = SimpleNamespace(create_background_task=pending.append, invalidate=lambda: None)
+        monkeypatch.setattr("optics_framework.helper.live_tui.get_app", lambda: app)
+
+        def switch(command):
+            tui._submit(command)
+            asyncio.run(pending.pop())
+
+        switch("/device ios:00008030-001A2D3E1234567A")
         check_recording(masked=True)
         android, ios, released = server.commands("new_session", "quit")
         assert android[1]["appium:appPackage"] == "example.android"
@@ -320,9 +329,9 @@ def test_device_switch_starts_target_with_its_profile_before_closing_the_old_ses
         assert ctrl.keyword_map["get_driver_session_id"]() == "session-2"
         assert not ctrl.supports_adb_hotplug()
 
-        ctrl.switch_device("ABCD1234", "android")
+        switch("/device 127.0.0.1:5555")
         returned = server.commands("new_session")[-1][1]
-        assert returned["appium:udid"] == "ABCD1234"
+        assert returned["appium:udid"] == "127.0.0.1:5555"
         assert returned["appium:appPackage"] == "example.android"
         assert "appium:bundleId" not in returned
         assert ctrl.supports_adb_hotplug()
