@@ -949,10 +949,7 @@ class LiveTUI:
 
     def _cmd_device(self, arg: str) -> None:
         if not self.controller.supports_device_switching():
-            self._info(
-                f"Device switching is available for Appium sessions only — this session "
-                f"uses {self.controller.driver_type}."
-            )
+            self._info("Device switching requires an Android or iOS Appium session.")
             return
         if arg:
             self._switch_device(arg)

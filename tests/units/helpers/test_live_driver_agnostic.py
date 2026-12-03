@@ -98,12 +98,16 @@ def _shell(driver: str, caps: dict) -> LiveController:
 
 
 class TestDeviceSwitching:
-    def test_switch_device_raises_for_non_switchable(self):
-        c = _shell("playwright", {"browser": "chromium"})
+    @pytest.mark.parametrize(("driver", "platform"), [
+        ("playwright", "chromium"), ("appium", "Tizen"), ("appium", "webOS"), ("appium", "Linux"),
+    ])
+    def test_switch_device_raises_for_non_switchable(self, driver, platform):
+        c = _shell(driver, {"platformName": platform})
+        assert c.list_devices() == []
         with pytest.raises(OpticsError) as exc:
             c.switch_device("anything")
         assert exc.value.code == Code.E0501
-        assert "Appium sessions only" in exc.value.message
+        assert "Android or iOS Appium session" in exc.value.message
 
 
 class _Proc:

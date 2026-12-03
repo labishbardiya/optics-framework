@@ -520,7 +520,7 @@ def test_unavailable_device_picker_preserves_following_commands(monkeypatch, uns
             ctrl.release.set()
         await app.finish()
         assert ctrl.calls == [("first action", "first"), ("press_element Submit", "first")]
-        expected_message = "Device switching is available for Appium sessions only" if unsupported else "No connected devices found"
+        expected_message = "Device switching requires an Android or iOS Appium session" if unsupported else "No connected devices found"
         assert expected_message in messages(tui)
         assert "Cleared" not in messages(tui)
         assert not tui.overlay_active

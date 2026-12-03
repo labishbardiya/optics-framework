@@ -1024,13 +1024,8 @@ class LiveController:
         return self.driver_type or "unknown"
 
     def supports_device_switching(self) -> bool:
-        """True for Appium sessions (Android or iOS) — devices are targeted by ``udid``.
-
-        The ``/device`` picker lists all connected Android (``adb``) and iOS
-        (``idevice_id``) devices, and switching rebuilds the session with the chosen
-        ``udid``. Non-Appium drivers (selenium/playwright) have no device concept.
-        """
-        return self.driver_type == "appium"
+        """Only Android and iOS Appium sessions have a supported switch target."""
+        return self.driver_type == "appium" and self.active_platform in {"android", "ios"}
 
     def supports_adb_hotplug(self) -> bool:
         """True only for Android Appium — gates the ``adb`` hot-plug auto-init monitor.
@@ -1114,10 +1109,7 @@ class LiveController:
         if not self.supports_device_switching():
             raise OpticsError(
                 Code.E0501,
-                message=(
-                    f"Device switching is available for Appium sessions only; "
-                    f"this session uses {self.driver_type}."
-                ),
+                message="Device switching requires an Android or iOS Appium session.",
             )
         if not udid or (platform is not None and platform not in ("android", "ios")):
             raise OpticsError(Code.E0501, message="Specify an Android or iOS device ID.")
