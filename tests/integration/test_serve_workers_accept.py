@@ -1,5 +1,6 @@
 """``optics serve --workers 2`` keeps answering each worker's kept-alive connection while other clients connect (#2013)."""
 import contextlib
+import errno
 import http.client
 import os
 import pathlib
@@ -45,16 +46,35 @@ def _answers(port: int) -> bool:
 
 
 @contextlib.contextmanager
-def _serving(tmp_path: pathlib.Path) -> Iterator[tuple[int, pathlib.Path]]:
+def _serving(tmp_path: pathlib.Path, *, observe_mutex: bool = False) -> Iterator[tuple[int, pathlib.Path]]:
     """``optics serve --workers 2`` on a free port, its console in ``serve.log``; killed with its workers at the end."""
     port = _free_port()
     path = os.pathsep.join(filter(None, [str(ROOT), os.environ.get("PYTHONPATH")]))
     log_path = tmp_path / "serve.log"
     own_group = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if sys.platform == "win32"
                  else {"start_new_session": True})
+    command = ["-m", "optics_framework.helper.cli"]
+    if observe_mutex and sys.platform == "win32":
+        # Keep the random name private to this fixture. The observer holds no extra kernel handle.
+        command = ["-c", """
+from pathlib import Path
+from unittest.mock import patch
+from optics_framework.helper.serve_accept import AcceptMutex
+from optics_framework.helper.cli import main
+
+create = AcceptMutex.create
+
+def observed():
+    mutex = create()
+    Path("mutex.txt").write_text(mutex.name)
+    return mutex
+
+with patch.object(AcceptMutex, "create", side_effect=observed):
+    main()
+"""]
     with log_path.open("wb") as log:
         server = subprocess.Popen(
-            [sys.executable, "-m", "optics_framework.helper.cli", "serve", "--port", str(port), "--workers", "2"],
+            [sys.executable, *command, "serve", "--port", str(port), "--workers", "2"],
             cwd=tmp_path, env={**os.environ, "PYTHONPATH": path}, stdin=subprocess.DEVNULL, stdout=log,
             stderr=subprocess.STDOUT, **own_group,
         )
@@ -134,3 +154,50 @@ def test_each_worker_answers_its_kept_alive_connection_after_another_client_conn
         finally:
             for conn in held.values():
                 conn.close()
+
+
+def test_a_killed_worker_is_replaced_and_shutdown_releases_the_listener(tmp_path):
+    with _serving(tmp_path, observe_mutex=True) as (port, log_path):
+        held = _a_connection_to_each_worker(port, log_path)
+        victim, survivor = held
+        try:
+            if sys.platform == "win32":
+                from optics_framework.helper.serve_accept import AcceptMutex
+
+                name = (tmp_path / "mutex.txt").read_text()
+                AcceptMutex.open(name).close()
+            os.kill(victim, signal.SIGTERM if sys.platform == "win32" else signal.SIGKILL)
+            assert _health(held[survivor]) == 200
+        finally:
+            for conn in held.values():
+                conn.close()
+
+        replacement = _a_connection_to_each_worker(port, log_path)
+        try:
+            assert survivor in replacement
+            assert victim not in replacement
+            for conn in replacement.values():
+                assert _health(conn) == 200
+        finally:
+            for conn in replacement.values():
+                conn.close()
+
+    # A live listener prevents a second bind. TIME_WAIT on accepted connections is harmless.
+    with socket.socket() as probe:
+        if sys.platform != "win32":
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        # Waiting for the supervisor does not reap its children. A dying worker may
+        # still have the listener open briefly after the group has been killed.
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                probe.bind(("127.0.0.1", port))
+                break
+            except OSError as error:
+                if error.errno != errno.EADDRINUSE or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
+        probe.listen()
+    if sys.platform == "win32":
+        with pytest.raises(FileNotFoundError):
+            AcceptMutex.open(name)
