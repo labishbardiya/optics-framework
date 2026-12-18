@@ -1,5 +1,6 @@
 """``optics serve --workers 2`` keeps answering each worker's kept-alive connection while other clients connect (#2013)."""
 import contextlib
+import errno
 import http.client
 import os
 import pathlib
@@ -185,7 +186,17 @@ def test_a_killed_worker_is_replaced_and_shutdown_releases_the_listener(tmp_path
     with socket.socket() as probe:
         if sys.platform != "win32":
             probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        probe.bind(("127.0.0.1", port))
+        # Waiting for the supervisor does not reap its children. A dying worker may
+        # still have the listener open briefly after the group has been killed.
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                probe.bind(("127.0.0.1", port))
+                break
+            except OSError as error:
+                if error.errno != errno.EADDRINUSE or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
         probe.listen()
     if sys.platform == "win32":
         with pytest.raises(FileNotFoundError):
