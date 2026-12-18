@@ -188,11 +188,13 @@ def _starts(port: int) -> Optional[float]:
 def test_metrics_add_up_every_worker_and_forget_the_sessions_of_one_that_exits(tmp_path, backend):
     # a worker holds one session at most, so the second start that opens lands on the other worker
     with _serving(tmp_path, backend, OPTICS_MAX_SESSIONS="1") as (_, port):
-        first, first_id = _open_session(port, backend)
         _open_session(port, backend)
+        # The second worker can take longer to start than the first connection's keep-alive.
+        # Stop the session whose connection was just opened.
+        latest, latest_id = _open_session(port, backend)
 
         assert (_metric(port, SESSIONS), _starts(port)) == (2, 2)
-        assert _call(first, "DELETE", f"/v1/sessions/{first_id}/stop")[0] == 200
+        assert _call(latest, "DELETE", f"/v1/sessions/{latest_id}/stop")[0] == 200
         assert _metric(port, SESSIONS) == 1
         _open_session(port, backend)  # the worker that ended its session takes the next one
         assert _metric(port, SESSIONS) == 2
