@@ -1,5 +1,6 @@
 import functools
 import logging
+import multiprocessing
 import os
 import signal
 import socket
@@ -151,6 +152,12 @@ class _Workers(Multiprocess):
 
     def __init__(self, config: uvicorn.Config, target: Callable[[Optional[list[socket.socket]]], None],
                  sockets: list[socket.socket], metrics_dir: Optional[str]) -> None:
+        # One writer, one byte shared with every spawned worker (including replacements).
+        # A console Ctrl-Break reaches the whole process group, so only the parent acts on it.
+        self._stop_request = None
+        if sys.platform == "win32":
+            self._stop_request = multiprocessing.get_context("spawn").RawValue("b", 0)
+            target = functools.partial(target, stop_request=self._stop_request)
         super().__init__(config, target, sockets)
         self._metrics_dir = metrics_dir
         self._pids: set[int] = set()
@@ -178,10 +185,17 @@ class _Workers(Multiprocess):
         self._stop_with = signal.SIGINT
         super().handle_int()
 
+    def handle_break(self) -> None:
+        if self.should_exit.is_set():
+            self._stop_with = signal.SIGINT
+        self.should_exit.set()
+
     def terminate_all(self) -> None:
-        # Windows has no signal to send one process: uvicorn's Ctrl-Break turns into SIGTERM, and Ctrl-C reaches every
-        # process of the console
-        if self._stop_with == signal.SIGTERM or sys.platform == "win32":
+        if self._stop_request is not None:
+            immediate = self._stop_with == signal.SIGINT or self._stop_request.value != 0
+            self._stop_request.value = 2 if immediate else 1
+            return
+        if self._stop_with == signal.SIGTERM:
             super().terminate_all()
             return
         for process in self.processes:
@@ -190,8 +204,7 @@ class _Workers(Multiprocess):
 
     def join_all(self) -> None:
         # The workers drain after the SIGTERM uvicorn passed on, and uvicorn would wait on them without reading another
-        # signal. A second SIGTERM, or Ctrl-C, is passed on too, so they stop now, as one process does. On Windows uvicorn
-        # sends a console Ctrl-Break in place of SIGTERM, which reaches this process as well, so that one is no request.
+        # signal. A second SIGTERM, or Ctrl-C, is passed on too, so they stop now, as one process does.
         for process in self.processes:
             while process.process.exitcode is None:
                 process.process.join(0.5)
@@ -200,6 +213,6 @@ class _Workers(Multiprocess):
     def _pass_stops_on(self) -> None:
         while self.signal_queue:  # pop, since the signal handler appends between any two steps
             sig = self.signal_queue.pop()
-            if sig in (signal.SIGINT, signal.SIGTERM):
+            if sig in (signal.SIGINT, signal.SIGTERM, getattr(signal, "SIGBREAK", None)):
                 self._stop_with = sig
                 self.terminate_all()
