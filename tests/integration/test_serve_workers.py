@@ -20,14 +20,9 @@ import pytest
 
 from tests.units.common.test_server_metrics import _sample
 
-pytestmark = [
-    pytest.mark.black_box,
-    pytest.mark.skipif(
-        sys.platform == "win32",
-        reason="Windows: uvicorn stops a worker with a console Ctrl-Break, which reaches every process of the "
-               "console, so no drain starts",
-    ),
-]
+pytestmark = pytest.mark.black_box
+WINDOWS = sys.platform == "win32"
+STOP = signal.CTRL_BREAK_EVENT if WINDOWS else signal.SIGTERM
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 WAIT_S = 120  # two workers import the whole framework at start, which takes a while on a slow CI machine
@@ -163,7 +158,7 @@ def _serving(tmp_path, backend: _Backend, workers: int = 2, **env: str):
         server = subprocess.Popen(
             [sys.executable, "-m", "optics_framework.helper.cli", "serve", "--port", str(port), "--workers", str(workers)],
             cwd=tmp_path, env=environ, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-            start_new_session=True,  # a SIGTERM to it reaches the parent alone, as docker stop's does
+            start_new_session=not WINDOWS, creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if WINDOWS else 0,
         )
     try:
         _until(lambda: _get(port, "/livez")[0] == 200 or server.poll() is not None)
@@ -171,7 +166,9 @@ def _serving(tmp_path, backend: _Backend, workers: int = 2, **env: str):
         assert _get(port, "/livez")[0] == 200, log_path.read_text(errors="replace")[-4000:]
         yield server, port
     finally:
-        if server.poll() is None:
+        if WINDOWS and server.poll() is None:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(server.pid)], capture_output=True)
+        elif server.poll() is None:
             os.killpg(server.pid, signal.SIGKILL)
         server.wait(WAIT_S)
 
@@ -203,7 +200,7 @@ def test_metrics_add_up_every_worker_and_forget_the_sessions_of_one_that_exits(t
         # uvicorn replaces a worker that died: its session is gone, its requests still count
         pids = _worker_pids(tmp_path)
         assert len(pids) == 2
-        os.kill(pids.pop(), signal.SIGKILL)
+        os.kill(pids.pop(), signal.SIGTERM if WINDOWS else signal.SIGKILL)
 
         assert _until(lambda: _metric(port, SESSIONS) == 1)
         assert _starts(port) == 3
@@ -217,7 +214,7 @@ def test_a_sigterm_lets_a_running_keyword_finish_and_its_session_end_before_the_
                                  {"mode": "keyword", "keyword": "Invoke API", "params": ["backend.slow"]})
             assert backend.called.wait(WAIT_S)
 
-            server.send_signal(signal.SIGTERM)
+            server.send_signal(STOP)
 
             # the workers drain instead of stopping: they still answer, and send new sessions elsewhere
             assert _until(lambda: _get(port, "/readyz")[1] == {"status": "draining"})
@@ -232,14 +229,15 @@ def test_a_sigterm_lets_a_running_keyword_finish_and_its_session_end_before_the_
 def test_a_second_sigterm_stops_the_draining_workers_at_once(tmp_path, backend):
     with _serving(tmp_path, backend, OPTICS_DRAIN_TIMEOUT_S="600") as (server, port):
         _open_session(port, backend)
-        server.send_signal(signal.SIGTERM)
+        server.send_signal(STOP)
         assert _until(lambda: _get(port, "/readyz")[1] == {"status": "draining"})
 
-        server.send_signal(signal.SIGTERM)
+        server.send_signal(STOP)
 
         assert server.wait(WAIT_S) == 0
 
 
+@pytest.mark.skipif(WINDOWS, reason="Windows cannot target Ctrl-C at an isolated process group")
 def test_ctrl_c_stops_the_workers_at_once_with_a_session_open(tmp_path, backend):
     with _serving(tmp_path, backend, OPTICS_DRAIN_TIMEOUT_S="600") as (server, port):
         _open_session(port, backend)

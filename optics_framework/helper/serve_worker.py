@@ -6,6 +6,7 @@ seconds to import, so a worker could be replaced before it had started.
 """
 import asyncio
 import copy
+import ctypes
 import socket
 import sys
 from typing import Optional
@@ -14,7 +15,7 @@ from uvicorn import Config
 
 
 def serve(config: Config, timeout_s: float, sockets: Optional[list[socket.socket]] = None,
-          accept_mutex_name: Optional[str] = None) -> None:
+          accept_mutex_name: Optional[str] = None, stop_request: Optional[ctypes.c_byte] = None) -> None:
     """Serve the API in this worker: its lifespan sets its session limit, and the SIGTERM the supervisor passes on
     drains its sessions for up to ``timeout_s``."""
     from optics_framework.common import expose_api
@@ -36,6 +37,8 @@ def serve(config: Config, timeout_s: float, sockets: Optional[list[socket.socket
     try:
         listeners = [LockedAcceptSocket(sock, mutex) for sock in sockets]
         server = DrainingServer(worker_config, expose_api.server_state, timeout_s)
+        if stop_request is not None:
+            server.stop_request = lambda: stop_request.value
         asyncio.run(server.serve(sockets=listeners), loop_factory=asyncio.SelectorEventLoop)
     finally:
         for listener in listeners:

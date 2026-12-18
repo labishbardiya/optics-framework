@@ -138,22 +138,34 @@ class DrainingServer(uvicorn.Server):
         self._timeout_s = timeout_s
         self._deadline: Optional[float] = None
         self._drain_logged = False
+        self.stop_request: Optional[Callable[[], int]] = None
 
     def handle_exit(self, sig: int, frame: Optional[FrameType]) -> None:
         # Runs inside uvicorn's OS signal handler: only flip flags here, never acquire locks or log.
+        if self.stop_request is not None and sig == getattr(signal, "SIGBREAK", None):
+            return
+        if not self._begin_stop(sig == signal.SIGTERM):
+            super().handle_exit(sig, frame)
+
+    def _begin_stop(self, graceful: bool) -> bool:
+        """Return whether a drain started and the server must keep running."""
         self._state.draining = True
         if self._deadline is not None:
             self._stop_now()
-        elif sig == signal.SIGTERM and self._timeout_s > 0:
+        elif graceful and self._timeout_s > 0:
             self._deadline = time.monotonic() + self._timeout_s
-            return
-        super().handle_exit(sig, frame)
+            return True
+        return False
 
     def _stop_now(self) -> None:
         # uvicorn otherwise waits on running requests without a bound; the lifespan shutdown still ends the sessions
         self.config.timeout_graceful_shutdown = 0
 
     async def on_tick(self, counter: int) -> bool:
+        if self.stop_request is not None and not self.should_exit:
+            request = self.stop_request()
+            if request == 2 or (request == 1 and self._deadline is None):
+                self.should_exit = not self._begin_stop(request == 1)
         if self._deadline is not None and not self.should_exit:
             active = self._state.in_use()
             if not active:

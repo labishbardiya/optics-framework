@@ -33,6 +33,18 @@ def _tick(server: DrainingServer) -> bool:
     return asyncio.run(server.on_tick(1))
 
 
+def test_a_worker_observes_each_supervisor_stop_only_once():
+    server, state = _server({"a": object()}, timeout_s=60)
+    request = 1
+    server.stop_request = lambda: request
+    assert _tick(server) is False
+    assert state.readiness() == "draining"
+    assert _tick(server) is False
+    request = 2
+    assert _tick(server) is True
+    assert server.config.timeout_graceful_shutdown == 0
+
+
 def test_a_sigterm_drains_until_the_last_session_ends():
     sessions = {"a": object()}
     server, state = _server(sessions, timeout_s=60)
